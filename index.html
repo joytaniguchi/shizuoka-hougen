@@ -197,7 +197,7 @@
 
   /* ── Audio button ── */
   .btn-audio {
-    display: inline-flex;
+    display: none;   /* 音声がある語だけ表示（.has-audio） */
     align-items: center;
     justify-content: center;
     width: 28px;
@@ -211,13 +211,12 @@
     margin-left: 6px;
     vertical-align: middle;
     transition: background 0.15s, border-color 0.15s;
-    opacity: 0.35;
   }
   .btn-audio.has-audio {
-    opacity: 1;
+    display: inline-flex;
     border-color: var(--accent-light);
   }
-  .btn-audio.has-audio:hover { background: #fce8de; }
+  .btn-audio.has-audio:not(.playing):hover { background: #fce8de; }
   .btn-audio.playing {
     background: var(--accent);
     color: white;
@@ -5813,54 +5812,68 @@
   })();
 
   // ── Audio playback for Ikawa ──
-  // Base path where audio files are stored (relative to index.html)
+  // 音声は audio/ikawa_0000.m4a のように番号だけの名前で置く（m4a / mp3 / webm）。
+  // audio/list.txt に書かれたファイルの語だけ ▶ を表示する（読み込みは list.txt の1回のみ）。
   const AUDIO_BASE = 'audio/';
-  let currentAudio = null;
+  const AUDIO_EXTS = ['m4a', 'mp3', 'webm'];   // 同じ番号に複数ある場合の優先順
+  const audioFiles = {};                       // 番号 → ファイル名の配列
+  const player     = new Audio();              // iPhone対応のため1つを使い回す
   let currentBtn   = null;
+  let queue        = [];
 
-  // On load: check which audio files exist by attempting to fetch headers
-  // Since we can't list directory, we probe each file
-  // Better approach: mark buttons active only when audio actually loads
-  function playAudio(id, btn) {
-    // Stop currently playing audio
-    if (currentAudio) {
-      currentAudio.pause();
-      currentAudio = null;
-      if (currentBtn) { currentBtn.textContent = '▶'; currentBtn.classList.remove('playing'); }
-      if (currentBtn === btn) { currentBtn = null; return; }
-    }
-
-    // Try both extensions
-    const padId   = String(id).padStart(4, '0');
-    const row     = document.querySelector(`#ik-tbody tr[data-id="${id}"]`);
-    const word    = row ? row.querySelector('.word').childNodes[0].textContent.trim() : '';
-    const tryExts = ['m4a', 'webm'];
-
-    function tryNext(i) {
-      if (i >= tryExts.length) {
-        btn.textContent = '✕';
-        setTimeout(() => { btn.textContent = '▶'; }, 1500);
-        return;
-      }
-      const src   = `${AUDIO_BASE}ikawa_${padId}_${word}.${tryExts[i]}`;
-      const audio = new Audio(src);
-      audio.oncanplaythrough = () => {
-        currentAudio = audio;
-        currentBtn   = btn;
-        btn.textContent = '■';
-        btn.classList.add('playing', 'has-audio');
-        audio.play();
-      };
-      audio.onended = () => {
-        btn.textContent = '▶';
-        btn.classList.remove('playing');
-        currentAudio = null;
-        currentBtn   = null;
-      };
-      audio.onerror = () => tryNext(i + 1);
-    }
-    tryNext(0);
+  function stopAudio(mark) {
+    const btn = currentBtn;
+    currentBtn = null;
+    queue = [];
+    player.pause();
+    if (!btn) return;
+    btn.classList.remove('playing');
+    btn.textContent = mark || '▶';
+    if (mark) setTimeout(() => { if (currentBtn !== btn) btn.textContent = '▶'; }, 1500);
   }
+
+  function playNext() {
+    const btn = currentBtn;
+    if (!btn) return;
+    if (!queue.length) { stopAudio('✕'); return; }
+    const src = AUDIO_BASE + queue.shift();
+    player.src = src;
+    // タップ直後に play() を呼ぶ（待ってから呼ぶと iPhone で再生されない）
+    player.play().catch(err => {
+      if (currentBtn !== btn || err.name === 'AbortError') return;
+      if (err.name === 'NotAllowedError') { stopAudio('✕'); return; }
+      if (player.getAttribute('src') === src) playNext();
+    });
+  }
+
+  function playAudio(id, btn) {
+    const same = currentBtn === btn;
+    stopAudio();
+    if (same) return;              // 再生中の語をもう一度押したら停止
+    currentBtn = btn;
+    queue = (audioFiles[id] || []).slice();
+    btn.textContent = '■';
+    btn.classList.add('playing');
+    playNext();
+  }
+
+  player.addEventListener('ended', () => stopAudio());
+
+  fetch(AUDIO_BASE + 'list.txt', { cache: 'no-cache' })
+    .then(res => res.ok ? res.text() : '')
+    .then(text => {
+      text.split(/\r?\n/).forEach(line => {
+        const name = line.replace(/^﻿/, '').trim();
+        const m = name.match(/^ikawa_(\d{4})\.(m4a|mp3|webm)$/i);
+        if (m) (audioFiles[Number(m[1])] = audioFiles[Number(m[1])] || []).push(name);
+      });
+      const rank = f => AUDIO_EXTS.indexOf(f.split('.').pop().toLowerCase());
+      Object.values(audioFiles).forEach(list => list.sort((a, b) => rank(a) - rank(b)));
+      document.querySelectorAll('#ik-tbody .btn-audio').forEach(btn => {
+        if (audioFiles[btn.dataset.id]) btn.classList.add('has-audio');
+      });
+    })
+    .catch(() => {});
 
 </script>
 </body>
